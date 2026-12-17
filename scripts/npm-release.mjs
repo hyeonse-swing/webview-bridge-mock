@@ -37,7 +37,7 @@ export function versionChanged(version, previous) {
 
 export function shouldPublish(version, published, latest) {
   if (published) return false;
-  if (latest === null) return true;
+  if (latest === null || !stableVersion.test(latest)) return true;
   if (!newer(version, latest)) throw new Error(`Version ${version} must exceed npm latest ${latest}`);
   return true;
 }
