@@ -1,0 +1,17 @@
+# @ihyeon/webview-bridge-mock
+
+Zero-dependency WebView native bridge mock SDK, Playwright helper, and floating Dev Inspector.
+
+## Subpaths (all 0 runtime deps, dual ESM + CJS + d.ts)
+- `@ihyeon/webview-bridge-mock`: `createBridgeMock`, `BUILT_IN_SCENARIOS`, `SAFE_AREA_PRESETS`, `TIMELINE_SCHEMA_VERSION`, `PACKAGE_VERSION`
+- `@ihyeon/webview-bridge-mock/playwright`: `installPlaywrightBridge(page, options)` returning `{ getTimeline, clearTimeline, setScenario, setSafeArea, reply, expectCall }`
+- `@ihyeon/webview-bridge-mock/inspector`: `mountBridgeInspector(mock, options)` returning `{ open, close, unmount }`
+
+## Adapters
+- `ios-webkit`: `window.webkit.messageHandlers[name].postMessage(payload)`
+- `android-interface`: `window[namespace][method](...args)`
+- `rn-webview`: `window.ReactNativeWebView.postMessage(data)`
+
+## Built-in Scenarios & Safe Area Presets
+- Scenarios: `payment-success`, `payment-cancelled`, `auth-timeout`, `location-denied`, `deeplink-return`
+- Safe Area presets: `none`, `iphone-notch`, `iphone-dynamic-island`, `android-gesture`, `android-3button`

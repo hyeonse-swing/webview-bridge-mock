@@ -1,0 +1,95 @@
+{
+  "name": "@ihyeon/webview-bridge-mock",
+  "version": "0.1.0",
+  "description": "Zero-dependency WebView native bridge mocking (iOS WKWebView, Android JavascriptInterface, React Native WebView), timeline recorder, Safe Area simulator, Playwright helper, and floating Dev Inspector.",
+  "license": "MIT",
+  "author": "Hyeonse Im",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hyeonse-swing/webview-bridge-mock.git"
+  },
+  "homepage": "https://github.com/hyeonse-swing/webview-bridge-mock#readme",
+  "bugs": {
+    "url": "https://github.com/hyeonse-swing/webview-bridge-mock/issues"
+  },
+  "keywords": [
+    "webview",
+    "wkwebview",
+    "android-webview",
+    "react-native-webview",
+    "bridge",
+    "mock",
+    "playwright",
+    "safe-area",
+    "testing",
+    "qa"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/cjs/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "playwright": ["./dist/cjs/playwright/index.d.ts"],
+      "inspector": ["./dist/cjs/inspector/index.d.ts"]
+    }
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./playwright": {
+      "import": {
+        "types": "./dist/esm/playwright/index.d.ts",
+        "default": "./dist/esm/playwright/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/playwright/index.d.ts",
+        "default": "./dist/cjs/playwright/index.js"
+      }
+    },
+    "./inspector": {
+      "import": {
+        "types": "./dist/esm/inspector/index.d.ts",
+        "default": "./dist/esm/inspector/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/inspector/index.d.ts",
+        "default": "./dist/cjs/inspector/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "llms.txt",
+    "README.ko.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": "^22.13.0 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test \"tests/*.test.mjs\"",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "axe-core": "^4.14.0",
+    "playwright": "^1.65.2",
+    "typescript": "5.9.3"
+  }
+}
