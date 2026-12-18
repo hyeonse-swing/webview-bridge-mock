@@ -300,6 +300,8 @@ export function mountBridgeInspector(
     fab.setAttribute('aria-expanded', String(isOpen));
   };
 
+  const MAX_RENDERED_ITEMS = 200;
+
   const renderList = (entries: readonly BridgeTimelineEntry[]) => {
     fab.textContent = `Bridge Mock (${entries.length})`;
     list.textContent = '';
@@ -312,7 +314,9 @@ export function mountBridgeInspector(
       list.appendChild(li);
       return;
     }
-    for (const entry of [...entries].reverse()) {
+    const visible =
+      entries.length > MAX_RENDERED_ITEMS ? entries.slice(entries.length - MAX_RENDERED_ITEMS) : entries;
+    for (const entry of [...visible].reverse()) {
       const li = document.createElement('li');
       li.className = 'wbm-item';
       const head = document.createElement('div');
@@ -329,6 +333,14 @@ export function mountBridgeInspector(
         ? `Error: ${entry.error}`
         : JSON.stringify(entry.payload ?? null);
       li.append(head, pre);
+      list.appendChild(li);
+    }
+    if (entries.length > MAX_RENDERED_ITEMS) {
+      const li = document.createElement('li');
+      const p = document.createElement('p');
+      p.className = 'wbm-empty';
+      p.textContent = `Showing latest ${MAX_RENDERED_ITEMS} of ${entries.length} entries.`;
+      li.appendChild(p);
       list.appendChild(li);
     }
   };

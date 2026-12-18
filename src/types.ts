@@ -16,12 +16,15 @@ export interface SafeAreaInsets {
   left: number;
 }
 
+export type PostMessageTarget = 'auto' | 'window' | 'document' | 'both';
+
 export interface ReplyConfig {
   mode: 'postMessage' | 'customEvent' | 'callback';
   eventName?: string;
   callbackName?: string;
   payload: unknown;
   origin?: string;
+  target?: PostMessageTarget;
 }
 
 export interface BridgeScenarioRule {
@@ -49,11 +52,21 @@ export interface BridgeTimelineEntry {
   error?: string;
 }
 
+export interface BridgeTimelineStats {
+  maxEntries: number;
+  retainedCount: number;
+  totalRecorded: number;
+  evictedCount: number;
+}
+
 export interface BridgeTimelineExport {
   schemaVersion: typeof TIMELINE_SCHEMA_VERSION;
   exportedAt: string;
   safeArea: SafeAreaInsets;
   activeScenario: string | null;
+  maxTimelineEntries: number;
+  totalRecorded: number;
+  evictedCount: number;
   entries: BridgeTimelineEntry[];
 }
 
@@ -80,7 +93,9 @@ export interface BridgeMockHandle {
   setSafeArea(presetOrInsets: SafeAreaPreset | SafeAreaInsets): SafeAreaInsets;
   getSafeArea(): SafeAreaInsets;
   getTimeline(): BridgeTimelineEntry[];
+  getTimelineStats(): BridgeTimelineStats;
   clearTimeline(): void;
+  exportTimeline(): BridgeTimelineExport;
   exportTimelineJson(): string;
   subscribe(listener: (entries: readonly BridgeTimelineEntry[]) => void): () => void;
   destroy(): void;

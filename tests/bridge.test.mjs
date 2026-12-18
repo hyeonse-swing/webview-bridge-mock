@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import {
   BUILT_IN_SCENARIOS,
   createBridgeMock,
+  DEFAULT_MAX_TIMELINE_ENTRIES,
   PACKAGE_VERSION,
+  parseTimelineJson,
   SAFE_AREA_PRESETS,
   TIMELINE_SCHEMA_VERSION,
 } from '../dist/esm/index.js';
@@ -357,10 +359,179 @@ test('supports custom channel/handler overrides and clean teardown without leake
   assert.equal(cssVars.get('--safe-area-inset-top'), undefined);
 });
 
+test('enforces maxTimelineEntries ring buffer on 1,500+ rapid calls and roundtrips timeline JSON', () => {
+  assert.equal(DEFAULT_MAX_TIMELINE_ENTRIES, 1000);
+
+  for (const invalid of [0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => createBridgeMock({ maxTimelineEntries: invalid }),
+      RangeError,
+      `Expected RangeError for maxTimelineEntries=${String(invalid)}`,
+    );
+  }
+
+  // 1. Default 1000-entry ring buffer under 1,500-call burst
+  const { fakeWindow, fakeDocument } = createFakeEnv();
+  const mock = createBridgeMock({
+    targetWindow: fakeWindow,
+    targetDocument: fakeDocument,
+    safeArea: 'iphone-dynamic-island',
+    scenario: 'payment-success',
+  });
+
+  for (let i = 1; i <= 1500; i += 1) {
+    fakeWindow.AndroidInterface.trackEvent({ idx: i });
+  }
+
+  const timeline = mock.getTimeline();
+  const stats = mock.getTimelineStats();
+  assert.equal(timeline.length, 1000);
+  assert.equal(timeline[0].seq, 501);
+  assert.equal(timeline[0].payload.idx, 501);
+  assert.equal(timeline[999].seq, 1500);
+  assert.equal(timeline[999].payload.idx, 1500);
+  assert.deepEqual(stats, {
+    maxEntries: 1000,
+    retainedCount: 1000,
+    totalRecorded: 1500,
+    evictedCount: 500,
+  });
+
+  // 2. exportTimeline / exportTimelineJson / parseTimelineJson roundtrip
+  const exportedObj = mock.exportTimeline();
+  const rawJson = mock.exportTimelineJson();
+  const parsed = parseTimelineJson(rawJson);
+  assert.equal(parsed.schemaVersion, TIMELINE_SCHEMA_VERSION);
+  assert.equal(parsed.activeScenario, 'payment-success');
+  assert.deepEqual(parsed.safeArea, SAFE_AREA_PRESETS['iphone-dynamic-island']);
+  assert.equal(parsed.maxTimelineEntries, 1000);
+  assert.equal(parsed.totalRecorded, 1500);
+  assert.equal(parsed.evictedCount, 500);
+  assert.equal(parsed.entries.length, 1000);
+  assert.deepEqual(parsed.entries[0], exportedObj.entries[0]);
+  assert.deepEqual(parsed.entries[999], exportedObj.entries[999]);
+
+  // 3. Backward-compatible parse of v0.1.0/v0.1.1 timeline-1 JSON without stats fields
+  const legacyParsed = parseTimelineJson(
+    JSON.stringify({
+      schemaVersion: TIMELINE_SCHEMA_VERSION,
+      exportedAt: '2026-01-01T00:00:00.000Z',
+      safeArea: { top: 0, right: 0, bottom: 0, left: 0 },
+      activeScenario: null,
+      entries: [exportedObj.entries[999]],
+    }),
+  );
+  assert.equal(legacyParsed.entries.length, 1);
+  assert.equal(legacyParsed.totalRecorded, 1);
+  assert.equal(legacyParsed.evictedCount, 0);
+
+  // 4. Invalid timeline JSON rejection
+  assert.throws(() => parseTimelineJson('not-json'), /Invalid timeline JSON/);
+  assert.throws(
+    () => parseTimelineJson(JSON.stringify({ schemaVersion: 'wrong/1', exportedAt: 'now', safeArea: {}, entries: [] })),
+    /Unsupported timeline schemaVersion/,
+  );
+
+  // 5. clearTimeline resets retained/total/evicted while preserving monotonic seq
+  mock.clearTimeline();
+  assert.deepEqual(mock.getTimeline(), []);
+  assert.deepEqual(mock.getTimelineStats(), {
+    maxEntries: 1000,
+    retainedCount: 0,
+    totalRecorded: 0,
+    evictedCount: 0,
+  });
+  fakeWindow.AndroidInterface.trackEvent({ idx: 1501 });
+  assert.equal(mock.getTimeline()[0].seq, 1501);
+  assert.equal(mock.getTimelineStats().totalRecorded, 1);
+  assert.equal(mock.getTimelineStats().evictedCount, 0);
+
+  mock.destroy();
+});
+
+test('dispatches rn-webview postMessage replies to both window and non-bubbling document without duplicating window', () => {
+  const { fakeWindow, fakeDocument, posted } = createFakeEnv();
+  const docEvents = [];
+  fakeDocument.dispatchEvent = event => {
+    docEvents.push(event);
+    return true;
+  };
+
+  const mock = createBridgeMock({
+    targetWindow: fakeWindow,
+    targetDocument: fakeDocument,
+    rules: [
+      {
+        id: 'rn-auto',
+        adapter: 'rn-webview',
+        channel: 'PING_AUTO',
+        reply: { mode: 'postMessage', payload: { type: 'PONG_AUTO', ok: true } },
+      },
+      {
+        id: 'rn-win-only',
+        adapter: 'rn-webview',
+        channel: 'PING_WIN',
+        reply: { mode: 'postMessage', target: 'window', payload: { type: 'PONG_WIN' } },
+      },
+      {
+        id: 'rn-doc-only',
+        adapter: 'rn-webview',
+        channel: 'PING_DOC',
+        reply: { mode: 'postMessage', target: 'document', payload: { type: 'PONG_DOC' } },
+      },
+    ],
+  });
+
+  // 1. Default ('auto') with rn-webview active: dispatches once to window and once to document (bubbles: false)
+  fakeWindow.ReactNativeWebView.postMessage(JSON.stringify({ type: 'PING_AUTO' }));
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0].payload, { type: 'PONG_AUTO', ok: true });
+  assert.equal(docEvents.length, 1);
+  assert.equal(docEvents[0].type, 'message');
+  assert.deepEqual(docEvents[0].data, { type: 'PONG_AUTO', ok: true });
+  assert.equal(docEvents[0].bubbles, false);
+  assert.equal(docEvents[0].cancelable, false);
+
+  // 2. Explicit target: 'window' -> window only
+  fakeWindow.ReactNativeWebView.postMessage(JSON.stringify({ type: 'PING_WIN' }));
+  assert.equal(posted.length, 2);
+  assert.equal(docEvents.length, 1);
+
+  // 3. Explicit target: 'document' -> document only
+  fakeWindow.ReactNativeWebView.postMessage(JSON.stringify({ type: 'PING_DOC' }));
+  assert.equal(posted.length, 2);
+  assert.equal(docEvents.length, 2);
+  assert.deepEqual(docEvents[1].data, { type: 'PONG_DOC' });
+
+  mock.destroy();
+
+  // 4. Without rn-webview adapter, 'auto' dispatches only to window; 'both' dispatches to both
+  const env2 = createFakeEnv();
+  const docEvents2 = [];
+  env2.fakeDocument.dispatchEvent = event => {
+    docEvents2.push(event);
+    return true;
+  };
+  const iosOnlyMock = createBridgeMock({
+    targetWindow: env2.fakeWindow,
+    targetDocument: env2.fakeDocument,
+    adapters: ['ios-webkit'],
+  });
+  iosOnlyMock.reply({ mode: 'postMessage', payload: { kind: 'ios-auto' } });
+  assert.equal(env2.posted.length, 1);
+  assert.equal(docEvents2.length, 0);
+
+  iosOnlyMock.reply({ mode: 'postMessage', target: 'both', payload: { kind: 'forced-both' } });
+  assert.equal(env2.posted.length, 2);
+  assert.equal(docEvents2.length, 1);
+  assert.deepEqual(docEvents2[0].data, { kind: 'forced-both' });
+  iosOnlyMock.destroy();
+});
+
 test('PACKAGE_VERSION matches package.json and package-lock.json', async () => {
   const manifest = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
   const lock = JSON.parse(await readFile(path.join(repoRoot, 'package-lock.json'), 'utf8'));
   const verifiedVersion = packageVersion(manifest, lock);
   assert.equal(PACKAGE_VERSION, verifiedVersion);
-  assert.equal(manifest.version, '0.1.1');
+  assert.equal(manifest.version, '0.1.2');
 });

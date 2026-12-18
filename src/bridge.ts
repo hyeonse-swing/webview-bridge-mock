@@ -7,10 +7,108 @@ import {
   type BridgeScenarioRule,
   type BridgeTimelineEntry,
   type BridgeTimelineExport,
+  type BridgeTimelineStats,
   type ReplyConfig,
   type SafeAreaInsets,
   type SafeAreaPreset,
 } from './types.js';
+
+export const DEFAULT_MAX_TIMELINE_ENTRIES = 1000;
+
+export function normalizeMaxTimelineEntries(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_MAX_TIMELINE_ENTRIES;
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value < 1) {
+    throw new RangeError('maxTimelineEntries must be a positive finite integer.');
+  }
+  return value;
+}
+
+function resolveMessageOrigin(winObj: Record<string, unknown>, configuredOrigin?: string): string {
+  if (configuredOrigin && configuredOrigin !== '*') return configuredOrigin;
+  const loc = winObj.location;
+  if (loc && typeof loc === 'object' && typeof (loc as { origin?: unknown }).origin === 'string') {
+    const origin = (loc as { origin: string }).origin;
+    if (origin && origin !== 'null') return origin;
+  }
+  return configuredOrigin ?? '*';
+}
+
+export function parseTimelineJson(json: string): BridgeTimelineExport {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch (error) {
+    throw new Error(`Invalid timeline JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid timeline export: expected a JSON object.');
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.schemaVersion !== TIMELINE_SCHEMA_VERSION) {
+    throw new Error(
+      `Unsupported timeline schemaVersion "${String(obj.schemaVersion)}". Expected "${TIMELINE_SCHEMA_VERSION}".`,
+    );
+  }
+  if (typeof obj.exportedAt !== 'string') {
+    throw new Error('Invalid timeline export: missing exportedAt string.');
+  }
+  if (!obj.safeArea || typeof obj.safeArea !== 'object' || Array.isArray(obj.safeArea)) {
+    throw new Error('Invalid timeline export: missing safeArea object.');
+  }
+  const sa = obj.safeArea as Record<string, unknown>;
+  if (
+    typeof sa.top !== 'number' ||
+    typeof sa.right !== 'number' ||
+    typeof sa.bottom !== 'number' ||
+    typeof sa.left !== 'number'
+  ) {
+    throw new Error('Invalid timeline export: safeArea insets must be numbers.');
+  }
+  if (!Array.isArray(obj.entries)) {
+    throw new Error('Invalid timeline export: entries must be an array.');
+  }
+  const entries = obj.entries as BridgeTimelineEntry[];
+  for (const entry of entries) {
+    if (
+      !entry ||
+      typeof entry !== 'object' ||
+      typeof entry.id !== 'string' ||
+      typeof entry.seq !== 'number' ||
+      typeof entry.timestamp !== 'string' ||
+      (entry.direction !== 'web->native' && entry.direction !== 'native->web') ||
+      typeof entry.adapter !== 'string' ||
+      typeof entry.channel !== 'string' ||
+      (entry.status !== 'ok' && entry.status !== 'error')
+    ) {
+      throw new Error('Invalid timeline export: malformed timeline entry.');
+    }
+  }
+  const evictedCount =
+    typeof obj.evictedCount === 'number' && Number.isFinite(obj.evictedCount) && obj.evictedCount >= 0
+      ? Math.floor(obj.evictedCount)
+      : 0;
+  const totalRecorded =
+    typeof obj.totalRecorded === 'number' && Number.isFinite(obj.totalRecorded) && obj.totalRecorded >= entries.length
+      ? Math.floor(obj.totalRecorded)
+      : entries.length + evictedCount;
+  const maxTimelineEntries =
+    typeof obj.maxTimelineEntries === 'number' &&
+    Number.isFinite(obj.maxTimelineEntries) &&
+    obj.maxTimelineEntries >= 1
+      ? Math.floor(obj.maxTimelineEntries)
+      : Math.max(entries.length, DEFAULT_MAX_TIMELINE_ENTRIES);
+
+  return {
+    schemaVersion: TIMELINE_SCHEMA_VERSION,
+    exportedAt: obj.exportedAt,
+    safeArea: { top: sa.top, right: sa.right, bottom: sa.bottom, left: sa.left },
+    activeScenario: typeof obj.activeScenario === 'string' ? obj.activeScenario : null,
+    maxTimelineEntries,
+    totalRecorded,
+    evictedCount,
+    entries,
+  };
+}
 
 interface SavedProp {
   existed: boolean;
@@ -92,14 +190,18 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
     options.adapters ?? ['ios-webkit', 'android-interface', 'rn-webview'],
   );
   const androidNamespace = options.androidNamespace ?? 'AndroidInterface';
-  const maxEntries = options.maxTimelineEntries ?? 500;
+  const maxEntries = normalizeMaxTimelineEntries(options.maxTimelineEntries);
 
   let destroyed = false;
   let seq = 0;
   let activeScenario: string | null = null;
   let currentSafeArea: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
   const rules: BridgeScenarioRule[] = [];
-  const timeline: BridgeTimelineEntry[] = [];
+  const ring: (BridgeTimelineEntry | undefined)[] = new Array(maxEntries);
+  let ringHead = 0;
+  let ringSize = 0;
+  let totalRecorded = 0;
+  let evictedCount = 0;
   const listeners = new Set<(entries: readonly BridgeTimelineEntry[]) => void>();
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -124,8 +226,17 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
     }
   }
 
+  function getOrderedTimeline(): BridgeTimelineEntry[] {
+    const out = new Array<BridgeTimelineEntry>(ringSize);
+    for (let i = 0; i < ringSize; i += 1) {
+      out[i] = ring[(ringHead + i) % maxEntries]!;
+    }
+    return out;
+  }
+
   function notify(): void {
-    const snapshot = timeline.slice();
+    if (listeners.size === 0) return;
+    const snapshot = getOrderedTimeline();
     for (const listener of listeners) {
       try {
         listener(snapshot);
@@ -141,13 +252,24 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
       id: `evt_${seq}`,
       seq,
       timestamp: new Date().toISOString(),
-      ...entry,
+      direction: entry.direction,
+      adapter: entry.adapter,
+      channel: entry.channel,
       payload: cloneSafeValue(entry.payload),
+      status: entry.status,
+      ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
+      ...(entry.matchedRuleId !== undefined ? { matchedRuleId: entry.matchedRuleId } : {}),
+      ...(entry.error !== undefined ? { error: entry.error } : {}),
     };
-    timeline.push(item);
-    if (timeline.length > maxEntries) {
-      timeline.splice(0, timeline.length - maxEntries);
+    if (ringSize < maxEntries) {
+      ring[(ringHead + ringSize) % maxEntries] = item;
+      ringSize += 1;
+    } else {
+      ring[ringHead] = item;
+      ringHead = (ringHead + 1) % maxEntries;
+      evictedCount += 1;
     }
+    totalRecorded += 1;
     notify();
     return item;
   }
@@ -173,17 +295,42 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
             (fn as (arg: unknown) => unknown)(config.payload);
           }
         } else {
-          const post = win.postMessage as ((msg: unknown, targetOrigin: string) => void) | undefined;
-          if (typeof post === 'function') {
-            post.call(win, config.payload, config.origin ?? '*');
-          } else if (typeof win.dispatchEvent === 'function') {
-            const MsgEvent = (win.MessageEvent ?? globalThis.MessageEvent) as typeof MessageEvent | undefined;
-            if (MsgEvent) {
+          const target = config.target ?? 'auto';
+          const shouldDispatchWindow = target === 'auto' || target === 'window' || target === 'both';
+          const shouldDispatchDocument =
+            target === 'document' ||
+            target === 'both' ||
+            (target === 'auto' && adapters.has('rn-webview'));
+
+          const MsgEvent = (win.MessageEvent ?? globalThis.MessageEvent) as typeof MessageEvent | undefined;
+          const eventOrigin = resolveMessageOrigin(win, config.origin);
+
+          if (shouldDispatchWindow) {
+            const post = win.postMessage as ((msg: unknown, targetOrigin: string) => void) | undefined;
+            if (typeof post === 'function') {
+              post.call(win, config.payload, config.origin ?? '*');
+            } else if (typeof win.dispatchEvent === 'function' && MsgEvent) {
               (win.dispatchEvent as (ev: Event) => boolean).call(
                 win,
-                new MsgEvent('message', { data: config.payload, origin: config.origin ?? '*' }),
+                new MsgEvent('message', {
+                  data: config.payload,
+                  origin: eventOrigin,
+                  bubbles: false,
+                  cancelable: false,
+                }),
               );
             }
+          }
+
+          if (shouldDispatchDocument && doc && typeof doc.dispatchEvent === 'function' && MsgEvent) {
+            doc.dispatchEvent(
+              new MsgEvent('message', {
+                data: config.payload,
+                origin: eventOrigin,
+                bubbles: false,
+                cancelable: false,
+              }),
+            );
           }
         }
         record({
@@ -414,11 +561,35 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
       return { ...currentSafeArea };
     },
     getTimeline() {
-      return timeline.slice();
+      return getOrderedTimeline();
+    },
+    getTimelineStats(): BridgeTimelineStats {
+      return {
+        maxEntries,
+        retainedCount: ringSize,
+        totalRecorded,
+        evictedCount,
+      };
     },
     clearTimeline() {
-      timeline.length = 0;
+      ring.fill(undefined);
+      ringHead = 0;
+      ringSize = 0;
+      totalRecorded = 0;
+      evictedCount = 0;
       notify();
+    },
+    exportTimeline(): BridgeTimelineExport {
+      return {
+        schemaVersion: TIMELINE_SCHEMA_VERSION,
+        exportedAt: new Date().toISOString(),
+        safeArea: { ...currentSafeArea },
+        activeScenario,
+        maxTimelineEntries: maxEntries,
+        totalRecorded,
+        evictedCount,
+        entries: getOrderedTimeline(),
+      };
     },
     exportTimelineJson() {
       const payload: BridgeTimelineExport = {
@@ -426,7 +597,10 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
         exportedAt: new Date().toISOString(),
         safeArea: { ...currentSafeArea },
         activeScenario,
-        entries: timeline.slice(),
+        maxTimelineEntries: maxEntries,
+        totalRecorded,
+        evictedCount,
+        entries: getOrderedTimeline(),
       };
       return `${JSON.stringify(payload, null, 2)}\n`;
     },

@@ -1,7 +1,9 @@
+import { normalizeMaxTimelineEntries } from '../bridge.js';
 import { BUILT_IN_SCENARIOS, SAFE_AREA_PRESETS } from '../presets.js';
 import type {
   BridgeAdapterKind,
   BridgeTimelineEntry,
+  BridgeTimelineStats,
   ReplyConfig,
   SafeAreaInsets,
   SafeAreaPreset,
@@ -33,10 +35,12 @@ export interface PlaywrightBridgeOptions {
   scenario?: string;
   rules?: readonly SerializableRule[];
   safeArea?: SafeAreaPreset | SafeAreaInsets;
+  maxTimelineEntries?: number;
 }
 
 export interface PlaywrightBridgeController {
   getTimeline(): Promise<BridgeTimelineEntry[]>;
+  getTimelineStats(): Promise<BridgeTimelineStats>;
   clearTimeline(): Promise<void>;
   setScenario(nameOrRules: string | readonly SerializableRule[]): Promise<void>;
   setSafeArea(presetOrInsets: SafeAreaPreset | SafeAreaInsets): Promise<SafeAreaInsets>;
@@ -88,11 +92,17 @@ export async function installPlaywrightBridge(
     androidNamespace: options.androidNamespace ?? 'AndroidInterface',
     rules: [...serializePresetRules(options.scenario), ...(options.rules ?? [])],
     safeArea: resolveSafeArea(options.safeArea),
+    maxTimelineEntries: normalizeMaxTimelineEntries(options.maxTimelineEntries),
   };
 
   await page.addInitScript((cfg: typeof initialConfig) => {
     const win = window as unknown as Record<string, unknown>;
-    const timeline: BridgeTimelineEntry[] = [];
+    const maxEntries = cfg.maxTimelineEntries;
+    const ring: (BridgeTimelineEntry | undefined)[] = new Array(maxEntries);
+    let ringHead = 0;
+    let ringSize = 0;
+    let totalRecorded = 0;
+    let evictedCount = 0;
     let rules: SerializableRule[] = Array.isArray(cfg.rules) ? cfg.rules.slice() : [];
     let seq = 0;
     let currentSafeArea: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -109,16 +119,38 @@ export async function installPlaywrightBridge(
       return v;
     };
 
+    const getOrderedTimeline = (): BridgeTimelineEntry[] => {
+      const out = new Array<BridgeTimelineEntry>(ringSize);
+      for (let i = 0; i < ringSize; i += 1) {
+        out[i] = ring[(ringHead + i) % maxEntries]!;
+      }
+      return out;
+    };
+
     const record = (entry: Omit<BridgeTimelineEntry, 'id' | 'seq' | 'timestamp'>) => {
       seq += 1;
       const item: BridgeTimelineEntry = {
         id: `evt_${seq}`,
         seq,
         timestamp: new Date().toISOString(),
-        ...entry,
+        direction: entry.direction,
+        adapter: entry.adapter,
+        channel: entry.channel,
         payload: cloneVal(entry.payload),
+        status: entry.status,
+        ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
+        ...(entry.matchedRuleId !== undefined ? { matchedRuleId: entry.matchedRuleId } : {}),
+        ...(entry.error !== undefined ? { error: entry.error } : {}),
       };
-      timeline.push(item);
+      if (ringSize < maxEntries) {
+        ring[(ringHead + ringSize) % maxEntries] = item;
+        ringSize += 1;
+      } else {
+        ring[ringHead] = item;
+        ringHead = (ringHead + 1) % maxEntries;
+        evictedCount += 1;
+      }
+      totalRecorded += 1;
       return item;
     };
 
@@ -151,7 +183,32 @@ export async function installPlaywrightBridge(
             const fn = win[reply.callbackName];
             if (typeof fn === 'function') (fn as (arg: unknown) => void)(reply.payload);
           } else {
-            window.postMessage(reply.payload, reply.origin ?? '*');
+            const target = reply.target ?? 'auto';
+            const shouldDispatchWindow = target === 'auto' || target === 'window' || target === 'both';
+            const shouldDispatchDocument =
+              target === 'document' ||
+              target === 'both' ||
+              (target === 'auto' && cfg.adapters.includes('rn-webview'));
+            const pageOrigin =
+              window.location && window.location.origin && window.location.origin !== 'null'
+                ? window.location.origin
+                : '*';
+            const eventOrigin =
+              reply.origin && reply.origin !== '*' ? reply.origin : pageOrigin;
+
+            if (shouldDispatchWindow) {
+              window.postMessage(reply.payload, reply.origin ?? '*');
+            }
+            if (shouldDispatchDocument && typeof document !== 'undefined' && typeof document.dispatchEvent === 'function') {
+              document.dispatchEvent(
+                new MessageEvent('message', {
+                  data: reply.payload,
+                  origin: eventOrigin,
+                  bubbles: false,
+                  cancelable: false,
+                }),
+              );
+            }
           }
           record({
             direction: 'native->web',
@@ -241,8 +298,20 @@ export async function installPlaywrightBridge(
     }
 
     win.__webviewBridgeMock = {
-      getTimeline: () => timeline.slice(),
-      clearTimeline: () => { timeline.length = 0; },
+      getTimeline: getOrderedTimeline,
+      getTimelineStats: (): BridgeTimelineStats => ({
+        maxEntries,
+        retainedCount: ringSize,
+        totalRecorded,
+        evictedCount,
+      }),
+      clearTimeline: () => {
+        ring.fill(undefined);
+        ringHead = 0;
+        ringSize = 0;
+        totalRecorded = 0;
+        evictedCount = 0;
+      },
       setRules: (nextRules: SerializableRule[]) => { rules = Array.isArray(nextRules) ? nextRules.slice() : []; },
       setSafeArea: applySafeArea,
       reply: dispatchReply,
@@ -254,6 +323,9 @@ export async function installPlaywrightBridge(
 
   return {
     getTimeline,
+    async getTimelineStats() {
+      return page.evaluate(() => (window as any).__webviewBridgeMock.getTimelineStats());
+    },
     async clearTimeline() {
       await page.evaluate(() => (window as any).__webviewBridgeMock.clearTimeline());
     },
