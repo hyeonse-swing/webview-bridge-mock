@@ -14,6 +14,7 @@ export interface InspectorHandle {
 }
 
 const STYLE_ID = 'wbm-inspector-styles';
+const activeByHost = new WeakMap<HTMLElement, () => void>();
 
 const INSPECTOR_CSS = `
 .wbm-root {
@@ -178,14 +179,16 @@ export function mountBridgeInspector(
     throw new Error('mountBridgeInspector requires a browser DOM environment.');
   }
 
+  const host = options.container ?? document.body;
+  activeByHost.get(host)?.();
+
   if (!document.getElementById(STYLE_ID)) {
     const style = document.createElement('style');
     style.id = STYLE_ID;
     style.textContent = INSPECTOR_CSS;
-    document.head.appendChild(style);
+    (document.head ?? document.documentElement).appendChild(style);
   }
 
-  const host = options.container ?? document.body;
   const root = document.createElement('aside');
   root.className = 'wbm-root';
   root.setAttribute('aria-label', options.title ?? 'WebView Bridge Inspector');
@@ -257,6 +260,7 @@ export function mountBridgeInspector(
   clearBtn.textContent = 'Clear timeline';
   clearBtn.addEventListener('click', () => mock.clearTimeline());
 
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'wbm-btn';
@@ -266,7 +270,11 @@ export function mountBridgeInspector(
     try {
       await navigator.clipboard?.writeText(json);
       copyBtn.textContent = 'Copied';
-      setTimeout(() => { copyBtn.textContent = 'Copy JSON'; }, 1500);
+      if (copyTimer !== null) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyTimer = null;
+        copyBtn.textContent = 'Copy JSON';
+      }, 1500);
     } catch {
       copyBtn.textContent = 'Copy JSON';
     }
@@ -351,6 +359,26 @@ export function mountBridgeInspector(
   root.append(panel, fab);
   host.appendChild(root);
 
+  let unmounted = false;
+  const teardown = () => {
+    if (unmounted) return;
+    unmounted = true;
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+    unsubscribe();
+    document.removeEventListener('keydown', onKeyDown);
+    root.remove();
+    if (activeByHost.get(host) === teardown) {
+      activeByHost.delete(host);
+    }
+    if (!document.querySelector('.wbm-root')) {
+      document.getElementById(STYLE_ID)?.remove();
+    }
+  };
+  activeByHost.set(host, teardown);
+
   return {
     open() {
       isOpen = true;
@@ -360,10 +388,6 @@ export function mountBridgeInspector(
       isOpen = false;
       renderOpenState();
     },
-    unmount() {
-      unsubscribe();
-      document.removeEventListener('keydown', onKeyDown);
-      root.remove();
-    },
+    unmount: teardown,
   };
 }

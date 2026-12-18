@@ -1,4 +1,4 @@
-export const PACKAGE_VERSION = '0.1.0' as const;
+export const PACKAGE_VERSION = '0.1.1' as const;
 
 export { createBridgeMock } from './bridge.js';
 export { BUILT_IN_SCENARIOS, SAFE_AREA_PRESETS } from './presets.js';
