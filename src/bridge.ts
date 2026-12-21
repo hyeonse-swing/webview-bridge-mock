@@ -110,27 +110,6 @@ export function parseTimelineJson(json: string): BridgeTimelineExport {
   };
 }
 
-interface SavedProp {
-  existed: boolean;
-  descriptor?: PropertyDescriptor;
-}
-
-function saveProp(obj: Record<string, unknown>, key: string): SavedProp {
-  const existed = Object.prototype.hasOwnProperty.call(obj, key);
-  return {
-    existed,
-    descriptor: existed ? Object.getOwnPropertyDescriptor(obj, key) : undefined,
-  };
-}
-
-function restoreProp(obj: Record<string, unknown>, key: string, saved: SavedProp): void {
-  if (saved.existed && saved.descriptor) {
-    Object.defineProperty(obj, key, saved.descriptor);
-  } else {
-    delete obj[key];
-  }
-}
-
 function cloneSafeValue(value: unknown): unknown {
   if (value === undefined || value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
     return value;
@@ -166,7 +145,7 @@ function matchesChannel(pattern: string | RegExp, channel: string): boolean {
 function normalizeSafeArea(input: SafeAreaPreset | SafeAreaInsets): SafeAreaInsets {
   if (typeof input === 'string') {
     const preset = SAFE_AREA_PRESETS[input];
-    if (!preset) {
+    if (!Object.hasOwn(SAFE_AREA_PRESETS, input)) {
       throw new Error(`Unknown Safe Area preset "${input}".`);
     }
     return { ...preset };
@@ -196,7 +175,7 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
   let seq = 0;
   let activeScenario: string | null = null;
   let currentSafeArea: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
-  const rules: BridgeScenarioRule[] = [];
+  let rules: BridgeScenarioRule[] = [];
   const ring: (BridgeTimelineEntry | undefined)[] = new Array(maxEntries);
   let ringHead = 0;
   let ringSize = 0;
@@ -205,26 +184,8 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
   const listeners = new Set<(entries: readonly BridgeTimelineEntry[]) => void>();
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
-  const savedWebkit = adapters.has('ios-webkit') ? saveProp(win, 'webkit') : null;
-  const savedAndroid = adapters.has('android-interface') ? saveProp(win, androidNamespace) : null;
-  const savedRn = adapters.has('rn-webview') ? saveProp(win, 'ReactNativeWebView') : null;
-
-  const safeAreaKeys = [
-    '--safe-area-inset-top',
-    '--safe-area-inset-right',
-    '--safe-area-inset-bottom',
-    '--safe-area-inset-left',
-    '--wbm-safe-area-top',
-    '--wbm-safe-area-right',
-    '--wbm-safe-area-bottom',
-    '--wbm-safe-area-left',
-  ] as const;
-  const savedCssVars = new Map<string, string>();
-  if (doc?.documentElement?.style) {
-    for (const k of safeAreaKeys) {
-      savedCssVars.set(k, doc.documentElement.style.getPropertyValue(k));
-    }
-  }
+  const restoreActions: Array<() => void> = [];
+  const seenCssProperties = new WeakMap<CSSStyleDeclaration, Set<string>>();
 
   function getOrderedTimeline(): BridgeTimelineEntry[] {
     const out = new Array<BridgeTimelineEntry>(ringSize);
@@ -418,8 +379,16 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
     return matched?.returnValue;
   }
 
-  // Install iOS WKWebView mock
-  if (adapters.has('ios-webkit')) {
+  function installGlobal(key: string, value: unknown): void {
+    const original = Object.getOwnPropertyDescriptor(win, key);
+    restoreActions.push(() => {
+      if (original) Object.defineProperty(win, key, original);
+      else delete win[key];
+    });
+    win[key] = value;
+  }
+
+  function installWebkit(): void {
     const handlerCache = new Map<string, { postMessage: (payload: unknown) => unknown }>();
     const getHandler = (name: string) => {
       let handler = handlerCache.get(name);
@@ -447,11 +416,10 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
       },
     );
     const prevWebkit = typeof win.webkit === 'object' && win.webkit !== null ? (win.webkit as Record<string, unknown>) : {};
-    win.webkit = { ...prevWebkit, messageHandlers };
+    installGlobal('webkit', { ...prevWebkit, messageHandlers });
   }
 
-  // Install Android JavascriptInterface mock
-  if (adapters.has('android-interface')) {
+  function installAndroid(): void {
     const methodCache = new Map<string, (...args: unknown[]) => unknown>();
     const getMethod = (name: string) => {
       let fn = methodCache.get(name);
@@ -467,7 +435,7 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
     for (const name of options.androidMethods ?? []) {
       getMethod(name);
     }
-    win[androidNamespace] = new Proxy<Record<string, unknown>>(
+    const mock = new Proxy<Record<string, unknown>>(
       Object.fromEntries(methodCache.entries()),
       {
         get(_target, prop) {
@@ -476,11 +444,11 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
         },
       },
     );
+    installGlobal(androidNamespace, mock);
   }
 
-  // Install React Native WebView mock
-  if (adapters.has('rn-webview')) {
-    win.ReactNativeWebView = {
+  function installReactNative(): void {
+    installGlobal('ReactNativeWebView', {
       postMessage: (data: unknown) => {
         const parsed = parseMaybeJson(data);
         const channel =
@@ -489,37 +457,74 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
             : 'postMessage';
         return handleOutgoing('rn-webview', channel, data);
       },
-    };
+    });
   }
 
   function setSafeArea(presetOrInsets: SafeAreaPreset | SafeAreaInsets): SafeAreaInsets {
-    currentSafeArea = normalizeSafeArea(presetOrInsets);
-    if (doc?.documentElement?.style) {
-      const style = doc.documentElement.style;
-      style.setProperty('--safe-area-inset-top', `${currentSafeArea.top}px`);
-      style.setProperty('--safe-area-inset-right', `${currentSafeArea.right}px`);
-      style.setProperty('--safe-area-inset-bottom', `${currentSafeArea.bottom}px`);
-      style.setProperty('--safe-area-inset-left', `${currentSafeArea.left}px`);
-      style.setProperty('--wbm-safe-area-top', `${currentSafeArea.top}px`);
-      style.setProperty('--wbm-safe-area-right', `${currentSafeArea.right}px`);
-      style.setProperty('--wbm-safe-area-bottom', `${currentSafeArea.bottom}px`);
-      style.setProperty('--wbm-safe-area-left', `${currentSafeArea.left}px`);
+    const insets = normalizeSafeArea(presetOrInsets);
+    const style = doc?.documentElement?.style;
+    if (style) {
+      let seen = seenCssProperties.get(style);
+      if (!seen) {
+        seen = new Set<string>();
+        seenCssProperties.set(style, seen);
+      }
+      for (const prefix of ['--safe-area-inset-', '--wbm-safe-area-']) {
+        for (const side of ['top', 'right', 'bottom', 'left'] as const) {
+          const name = prefix + side;
+          if (!seen.has(name)) {
+            const original = style.getPropertyValue(name);
+            const priority = style.getPropertyPriority?.(name) ?? '';
+            restoreActions.push(() => {
+              if (
+                style.getPropertyValue(name) === original &&
+                (style.getPropertyPriority?.(name) ?? '') === priority
+              ) return;
+              if (original) style.setProperty(name, original, priority);
+              else style.removeProperty(name);
+            });
+            seen.add(name);
+          }
+          style.setProperty(name, `${insets[side]}px`);
+        }
+      }
     }
+    currentSafeArea = insets;
     return { ...currentSafeArea };
   }
 
   function setScenario(nameOrRules: string | readonly BridgeScenarioRule[]): void {
-    rules.length = 0;
     if (typeof nameOrRules === 'string') {
-      const preset = BUILT_IN_SCENARIOS[nameOrRules];
-      if (!preset) {
+      if (!Object.hasOwn(BUILT_IN_SCENARIOS, nameOrRules)) {
         throw new Error(`Unknown scenario preset "${nameOrRules}". Available: ${Object.keys(BUILT_IN_SCENARIOS).join(', ')}`);
       }
-      rules.push(...preset);
+      rules = [...BUILT_IN_SCENARIOS[nameOrRules]];
       activeScenario = nameOrRules;
     } else {
-      rules.push(...nameOrRules);
+      rules = [...nameOrRules];
       activeScenario = 'custom';
+    }
+  }
+
+  function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
+    for (const timer of pendingTimers) {
+      clearTimeout(timer);
+    }
+    pendingTimers.clear();
+    listeners.clear();
+    const errors: unknown[] = [];
+    for (const restore of restoreActions.reverse()) {
+      try {
+        restore();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    restoreActions.length = 0;
+    if (errors.length > 0) {
+      throw new AggregateError(errors, 'Could not restore the WebView bridge mock.');
     }
   }
 
@@ -529,8 +534,19 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
   if (options.rules && options.rules.length > 0) {
     rules.push(...options.rules);
   }
-  if (options.safeArea) {
-    setSafeArea(options.safeArea);
+  const initialSafeArea = options.safeArea ? normalizeSafeArea(options.safeArea) : undefined;
+  try {
+    if (adapters.has('ios-webkit')) installWebkit();
+    if (adapters.has('android-interface')) installAndroid();
+    if (adapters.has('rn-webview')) installReactNative();
+    if (initialSafeArea) setSafeArea(initialSafeArea);
+  } catch (error) {
+    try {
+      destroy();
+    } catch (restoreError) {
+      throw new AggregateError([error, restoreError], 'WebView bridge mock installation and cleanup failed.');
+    }
+    throw error;
   }
 
   return {
@@ -610,23 +626,6 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
         listeners.delete(listener);
       };
     },
-    destroy() {
-      if (destroyed) return;
-      destroyed = true;
-      for (const timer of pendingTimers) {
-        clearTimeout(timer);
-      }
-      pendingTimers.clear();
-      listeners.clear();
-      if (savedWebkit) restoreProp(win, 'webkit', savedWebkit);
-      if (savedAndroid) restoreProp(win, androidNamespace, savedAndroid);
-      if (savedRn) restoreProp(win, 'ReactNativeWebView', savedRn);
-      if (doc?.documentElement?.style) {
-        for (const [k, prev] of savedCssVars.entries()) {
-          if (prev) doc.documentElement.style.setProperty(k, prev);
-          else doc.documentElement.style.removeProperty(k);
-        }
-      }
-    },
+    destroy,
   };
 }

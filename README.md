@@ -12,7 +12,7 @@ Zero-dependency WebView native bridge mocking, scenario simulation, timeline rec
   - `ios-webkit` (`window.webkit.messageHandlers[name].postMessage`)
   - `android-interface` (`window[namespace][method](...args)`)
   - `rn-webview` (`window.ReactNativeWebView.postMessage`)
-- **Clean teardown:** `destroy()` restores original `window` descriptors and CSS custom properties.
+- **Clean teardown:** `destroy()` and failed initialization restore the original `window` descriptors and Safe Area CSS custom properties. An invalid scenario switch preserves the active rules.
 
 ## Three Focused Subpaths
 

@@ -10,7 +10,7 @@ import type {
 } from '../types.js';
 
 export interface PlaywrightPageLike {
-  addInitScript(script: string | ((arg: any) => void), arg?: any): Promise<void>;
+  addInitScript(script: string | ((arg: any) => void), arg?: any): Promise<unknown>;
   evaluate<R, Arg = void>(fn: (arg: Arg) => R, arg?: Arg): Promise<R>;
   waitForFunction<Arg = void>(
     fn: (arg: Arg) => unknown,

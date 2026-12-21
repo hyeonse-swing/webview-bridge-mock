@@ -122,6 +122,81 @@ test('mocks iOS WKWebView, Android JavascriptInterface, and RN WebView and resto
   assert.equal(cssVars.get('--safe-area-inset-top'), undefined);
 });
 
+test('invalid initial presets leave globals and Safe Area styles untouched', () => {
+  const { fakeWindow, fakeDocument, cssVars } = createFakeEnv();
+  Object.defineProperty(fakeWindow, 'AndroidInterface', { value: { original: true }, writable: true });
+  cssVars.set('--safe-area-inset-top', '12px');
+  const before = Object.getOwnPropertyDescriptors(fakeWindow);
+  const options = { targetWindow: fakeWindow, targetDocument: fakeDocument };
+
+  assert.throws(() => createBridgeMock({ ...options, scenario: 'unknown', safeArea: 'iphone-notch' }), /Unknown scenario preset/);
+  assert.throws(() => createBridgeMock({ ...options, scenario: 'payment-success', safeArea: 'unknown' }), /Unknown Safe Area preset/);
+  assert.deepEqual(Object.getOwnPropertyDescriptors(fakeWindow), before);
+  assert.deepEqual([...cssVars], [['--safe-area-inset-top', '12px']]);
+});
+
+test('restores previously installed globals if an adapter cannot be installed', () => {
+  const { fakeWindow, fakeDocument, cssVars } = createFakeEnv();
+  Object.defineProperty(fakeWindow, 'webkit', { value: { original: true }, writable: true });
+  Object.defineProperty(fakeWindow, 'ReactNativeWebView', { value: { readonly: true } });
+  cssVars.set('--wbm-safe-area-top', '12px');
+  const before = Object.getOwnPropertyDescriptors(fakeWindow);
+
+  assert.throws(() => createBridgeMock({
+    targetWindow: fakeWindow,
+    targetDocument: fakeDocument,
+    safeArea: 'iphone-notch',
+  }), TypeError);
+  assert.deepEqual(Object.getOwnPropertyDescriptors(fakeWindow), before);
+  assert.deepEqual([...cssVars], [['--wbm-safe-area-top', '12px']]);
+});
+
+test('restores installed adapters and partial CSS writes when applying initial Safe Area fails', () => {
+  const { fakeWindow, fakeDocument, cssVars } = createFakeEnv();
+  const style = fakeDocument.documentElement.style;
+  const priorities = new Map([['--safe-area-inset-top', 'important']]);
+  cssVars.set('--safe-area-inset-top', '12px');
+  const before = Object.getOwnPropertyDescriptors(fakeWindow);
+  const setProperty = style.setProperty;
+  style.getPropertyPriority = name => priorities.get(name) ?? '';
+  style.setProperty = (name, value, priority = '') => {
+    setProperty(name, value);
+    priorities.set(name, priority);
+    if (name === '--safe-area-inset-bottom') throw new Error('Safe Area write failed');
+  };
+
+  assert.throws(() => createBridgeMock({
+    targetWindow: fakeWindow,
+    targetDocument: fakeDocument,
+    safeArea: 'iphone-notch',
+  }), /Safe Area write failed/);
+  assert.deepEqual(Object.getOwnPropertyDescriptors(fakeWindow), before);
+  assert.deepEqual([...cssVars], [['--safe-area-inset-top', '12px']]);
+  assert.equal(style.getPropertyPriority('--safe-area-inset-top'), 'important');
+});
+
+test('an invalid scenario switch keeps the active preset and custom rules', t => {
+  const { fakeWindow, fakeDocument } = createFakeEnv();
+  const mock = createBridgeMock({
+    targetWindow: fakeWindow,
+    targetDocument: fakeDocument,
+    scenario: 'payment-success',
+    rules: [{ id: 'verify', channel: 'verify', returnValue: 'retained' }],
+  });
+  t.after(() => mock.destroy());
+  const bridge = fakeWindow.AndroidInterface;
+
+  assert.throws(() => mock.setScenario('unknown'), /Unknown scenario preset/);
+  assert.equal(mock.activeScenario, 'payment-success');
+  assert.equal(bridge.requestPayment(), '{"accepted":true}');
+  assert.equal(bridge.verify(), 'retained');
+
+  mock.setScenario([{ id: 'custom-payment', channel: 'requestPayment', returnValue: 'custom' }]);
+  assert.throws(() => mock.setScenario('constructor'), /Unknown scenario preset/);
+  assert.equal(mock.activeScenario, 'custom');
+  assert.equal(bridge.requestPayment(), 'custom');
+});
+
 test('supports built-in scenarios, delayed replies, throwError, and subscriber notifications', async () => {
   const { fakeWindow, fakeDocument } = createFakeEnv();
   const events = [];
@@ -533,5 +608,4 @@ test('PACKAGE_VERSION matches package.json and package-lock.json', async () => {
   const lock = JSON.parse(await readFile(path.join(repoRoot, 'package-lock.json'), 'utf8'));
   const verifiedVersion = packageVersion(manifest, lock);
   assert.equal(PACKAGE_VERSION, verifiedVersion);
-  assert.equal(manifest.version, '0.1.2');
 });

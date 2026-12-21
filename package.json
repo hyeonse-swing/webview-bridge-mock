@@ -1,6 +1,6 @@
 {
   "name": "@ihyeon/webview-bridge-mock",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Zero-dependency WebView native bridge mocking (iOS WKWebView, Android JavascriptInterface, React Native WebView), timeline recorder, Safe Area simulator, Playwright helper, and floating Dev Inspector.",
   "license": "MIT",
   "author": "Hyeonse Im",

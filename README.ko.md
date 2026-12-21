@@ -12,7 +12,7 @@
   - `android-interface` (`window[namespace][method](...args)`)
   - `rn-webview` (`window.ReactNativeWebView.postMessage`)
 - **시나리오 & Safe Area 시뮬레이터:** 결제 성공/취소, 본인인증 타임아웃, 권한 거부, 딥링크 복귀 프리셋과 iPhone 노치·Dynamic Island·Android 제스처 Safe Area CSS 변수(`--safe-area-inset-*`)를 즉시 전환합니다.
-- **깔끔한 원상 복구:** `destroy()` 호출 시 원본 전역 객체 디스크립터와 CSS 변수를 정확히 복원합니다.
+- **원상 복구:** `destroy()`를 호출하거나 초기화에 실패하면 원본 전역 객체 디스크립터와 Safe Area CSS 변수를 복원합니다. 잘못된 시나리오로 전환하면 기존 규칙을 유지합니다.
 - **접근성 검증된 플로팅 인스펙터:** `@ihyeon/webview-bridge-mock/inspector`는 실시간 타임라인·프리셋 전환·JSON 내보내기를 제공하며 `axe-core` WCAG 2.0 A/AA 위반 0건을 검증했습니다.
 
 ## 3개 서브패스
