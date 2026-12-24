@@ -329,9 +329,7 @@ export function mountBridgeInspector(
       head.append(nameSpan, badge);
       const pre = document.createElement('pre');
       pre.className = 'wbm-pre';
-      pre.textContent = entry.error
-        ? `Error: ${entry.error}`
-        : JSON.stringify(entry.payload ?? null);
+      pre.textContent = entry.status === 'error' ? 'Error details hidden' : 'Payload hidden';
       li.append(head, pre);
       list.appendChild(li);
     }
@@ -365,8 +363,9 @@ export function mountBridgeInspector(
   document.addEventListener('keydown', onKeyDown);
 
   renderOpenState();
-  renderList(mock.getTimeline());
-  const unsubscribe = mock.subscribe(renderList);
+  const renderSafeList = () => renderList(mock.exportTimeline().entries);
+  renderSafeList();
+  const unsubscribe = mock.subscribe(renderSafeList);
 
   root.append(panel, fab);
   host.appendChild(root);

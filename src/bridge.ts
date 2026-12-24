@@ -506,6 +506,36 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
     }
   }
 
+  function resetTimeline(): void {
+    ring.fill(undefined);
+    ringHead = ringSize = totalRecorded = evictedCount = 0;
+  }
+
+  // Assertions use the in-memory timeline. Never copy arbitrary payloads to a shared file.
+  function sharedLabel(value: string): string {
+    return /^[a-z][a-z0-9_.:-]{0,79}$/i.test(value) && !/\d{6}|(?:token|secret|password)[_.:-]/i.test(value)
+      ? value : '[redacted]';
+  }
+
+  function sharedTimeline(): BridgeTimelineExport {
+    return {
+      schemaVersion: TIMELINE_SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      safeArea: { ...currentSafeArea },
+      activeScenario: activeScenario === null ? null : sharedLabel(activeScenario),
+      maxTimelineEntries: maxEntries,
+      totalRecorded,
+      evictedCount,
+      entries: getOrderedTimeline().map(entry => ({
+        ...entry,
+        channel: sharedLabel(entry.channel),
+        payload: null,
+        ...(entry.error !== undefined ? { error: '[redacted]' } : {}),
+        ...(entry.matchedRuleId !== undefined ? { matchedRuleId: sharedLabel(entry.matchedRuleId) } : {}),
+      })),
+    };
+  }
+
   function destroy(): void {
     if (destroyed) return;
     destroyed = true;
@@ -514,6 +544,9 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
     }
     pendingTimers.clear();
     listeners.clear();
+    resetTimeline();
+    rules.length = 0;
+    activeScenario = null;
     const errors: unknown[] = [];
     for (const restore of restoreActions.reverse()) {
       try {
@@ -588,36 +621,12 @@ export function createBridgeMock(options: BridgeMockOptions = {}): BridgeMockHan
       };
     },
     clearTimeline() {
-      ring.fill(undefined);
-      ringHead = 0;
-      ringSize = 0;
-      totalRecorded = 0;
-      evictedCount = 0;
+      resetTimeline();
       notify();
     },
-    exportTimeline(): BridgeTimelineExport {
-      return {
-        schemaVersion: TIMELINE_SCHEMA_VERSION,
-        exportedAt: new Date().toISOString(),
-        safeArea: { ...currentSafeArea },
-        activeScenario,
-        maxTimelineEntries: maxEntries,
-        totalRecorded,
-        evictedCount,
-        entries: getOrderedTimeline(),
-      };
-    },
+    exportTimeline: sharedTimeline,
     exportTimelineJson() {
-      const payload: BridgeTimelineExport = {
-        schemaVersion: TIMELINE_SCHEMA_VERSION,
-        exportedAt: new Date().toISOString(),
-        safeArea: { ...currentSafeArea },
-        activeScenario,
-        maxTimelineEntries: maxEntries,
-        totalRecorded,
-        evictedCount,
-        entries: getOrderedTimeline(),
-      };
+      const payload = sharedTimeline();
       return `${JSON.stringify(payload, null, 2)}\n`;
     },
     subscribe(listener) {
