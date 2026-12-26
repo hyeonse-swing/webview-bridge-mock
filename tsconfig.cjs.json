@@ -1,8 +1,8 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "CommonJS",
-    "moduleResolution": "Node",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
     "lib": ["ES2022", "DOM"],
     "strict": true,
     "esModuleInterop": true,
@@ -11,9 +11,9 @@
     "declaration": true,
     "sourceMap": false,
     "newLine": "lf",
-    "rootDir": "src",
+    "rootDir": "dist/.cjs-src",
     "outDir": "dist/cjs",
     "types": ["node"]
   },
-  "include": ["src/**/*.ts"]
+  "include": ["dist/.cjs-src/**/*.ts"]
 }
