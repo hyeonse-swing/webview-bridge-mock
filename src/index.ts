@@ -1,4 +1,4 @@
-export const PACKAGE_VERSION = '0.1.4' as const;
+export const PACKAGE_VERSION = '0.1.5' as const;
 
 export {
   createBridgeMock,
