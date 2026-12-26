@@ -66,3 +66,7 @@ await bridge.setScenario('payment-cancelled');
 ## License
 
 MIT © Hyeonse Im
+
+## Privacy and retention
+
+Use synthetic payloads. The inspector and timeline exports omit payloads and error bodies. Keep scenario and channel labels generic. Local assertions and the Playwright helper can still inspect the original in-memory timeline. Call clearTimeline() after each test. Calling destroy() on the browser mock also clears its timeline. Delete traces and screenshots separately.

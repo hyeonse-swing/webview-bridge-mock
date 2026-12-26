@@ -609,3 +609,16 @@ test('PACKAGE_VERSION matches package.json and package-lock.json', async () => {
   const verifiedVersion = packageVersion(manifest, lock);
   assert.equal(PACKAGE_VERSION, verifiedVersion);
 });
+
+test('shared timelines omit bodies, raw errors and private channels, destroy erases retained data', () => {
+  const { fakeWindow, fakeDocument } = createFakeEnv();
+  const mock = createBridgeMock({ targetWindow: fakeWindow, targetDocument: fakeDocument });
+  fakeWindow.ReactNativeWebView.postMessage(JSON.stringify({ email: 'private@example.invalid', note: 'fixtureSecret' }));
+  assert.equal(mock.getTimeline().length, 1);
+  assert.match(JSON.stringify(mock.getTimeline()), /fixtureSecret/);
+  assert.doesNotMatch(mock.exportTimelineJson(), /fixtureSecret|private@example/);
+  assert.equal(mock.exportTimeline().entries[0].payload, null);
+  mock.destroy();
+  assert.equal(mock.getTimeline().length, 0);
+  assert.equal(mock.getTimelineStats().totalRecorded, 0);
+});
